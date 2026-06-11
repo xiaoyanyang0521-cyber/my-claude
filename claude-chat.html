@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>我的 Claude</title>
+<style>
+  :root {
+    --bg: #1a1a1e; --panel: #26262b; --text: #e8e8ea; --muted: #9a9aa2;
+    --accent: #c96f4a; --user-bubble: #3a3a44; --border: #38383f;
+  }
+  @media (prefers-color-scheme: light) {
+    :root { --bg:#f5f4f0; --panel:#fff; --text:#1f1f24; --muted:#73737c;
+            --user-bubble:#e6e4dd; --border:#ddd; }
+  }
+  * { box-sizing: border-box; margin: 0; }
+  html, body { height: 100%; }
+  body {
+    background: var(--bg); color: var(--text);
+    font: 16px/1.6 -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+    display: flex; flex-direction: column;
+  }
+  header {
+    display: flex; align-items: center; gap: 8px; padding: 10px 14px;
+    padding-top: calc(10px + env(safe-area-inset-top));
+    background: var(--panel); border-bottom: 1px solid var(--border);
+  }
+  header h1 { font-size: 16px; flex: 1; }
+  select, button { font: inherit; }
+  #model {
+    background: var(--bg); color: var(--text); border: 1px solid var(--border);
+    border-radius: 8px; padding: 4px 6px; font-size: 13px;
+  }
+  .iconbtn {
+    background: none; border: 1px solid var(--border); color: var(--text);
+    border-radius: 8px; padding: 4px 10px; font-size: 13px; cursor: pointer;
+  }
+  #chat { flex: 1; overflow-y: auto; padding: 16px 14px 8px; }
+  .msg { max-width: 92%; margin-bottom: 14px; white-space: pre-wrap; word-break: break-word; }
+  .msg.user {
+    margin-left: auto; background: var(--user-bubble);
+    padding: 10px 14px; border-radius: 16px 16px 4px 16px; width: fit-content;
+  }
+  .msg.assistant { margin-right: auto; }
+  .msg pre {
+    background: rgba(127,127,127,.15); padding: 10px; border-radius: 8px;
+    overflow-x: auto; font-size: 13px; margin: 8px 0; white-space: pre;
+  }
+  .msg code { background: rgba(127,127,127,.15); padding: 1px 5px; border-radius: 4px; font-size: 14px; }
+  .msg pre code { background: none; padding: 0; }
+  .err { color: #e0635c; font-size: 14px; margin-bottom: 14px; }
+  footer {
+    padding: 10px 14px; padding-bottom: calc(10px + env(safe-area-inset-bottom));
+    background: var(--panel); border-top: 1px solid var(--border);
+    display: flex; gap: 8px; align-items: flex-end;
+  }
+  #input {
+    flex: 1; resize: none; border: 1px solid var(--border); border-radius: 12px;
+    background: var(--bg); color: var(--text); padding: 10px 12px;
+    max-height: 140px; outline: none;
+  }
+  #send {
+    background: var(--accent); color: #fff; border: none; border-radius: 12px;
+    padding: 10px 16px; cursor: pointer; flex-shrink: 0;
+  }
+  #send:disabled { opacity: .5; }
+  dialog {
+    background: var(--panel); color: var(--text); border: 1px solid var(--border);
+    border-radius: 14px; padding: 20px; width: min(420px, 92vw);
+  }
+  dialog::backdrop { background: rgba(0,0,0,.5); }
+  dialog label { display: block; font-size: 13px; color: var(--muted); margin: 12px 0 4px; }
+  dialog input, dialog textarea {
+    width: 100%; border: 1px solid var(--border); border-radius: 8px;
+    background: var(--bg); color: var(--text); padding: 8px 10px; font: inherit;
+  }
+  dialog .row { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>我的 Claude</h1>
+  <select id="model">
+    <option value="claude-sonnet-4-6">Sonnet 4.6</option>
+    <option value="claude-opus-4-8">Opus 4.8</option>
+    <option value="claude-haiku-4-5-20251001">Haiku 4.5</option>
+  </select>
+  <button class="iconbtn" id="newChat" title="新对话">新对话</button>
+  <button class="iconbtn" id="settings" title="设置">⚙</button>
+</header>
+
+<div id="chat"></div>
+
+<footer>
+  <textarea id="input" rows="1" placeholder="输入消息…"></textarea>
+  <button id="send">发送</button>
+</footer>
+
+<dialog id="dlg">
+  <h2 style="font-size:16px">设置</h2>
+  <label>API Key（只存在你这台设备的浏览器里）</label>
+  <input id="keyInput" type="password" placeholder="sk-ant-...">
+  <label>System Prompt（可选）</label>
+  <textarea id="sysInput" rows="3" placeholder="例如：用中文回答，简洁直接。"></textarea>
+  <div class="row">
+    <button class="iconbtn" id="dlgCancel">取消</button>
+    <button class="iconbtn" id="dlgSave" style="background:var(--accent);color:#fff;border:none">保存</button>
+  </div>
+</dialog>
+
+<script>
+const $ = id => document.getElementById(id);
+const chat = $('chat'), input = $('input'), sendBtn = $('send');
+let messages = JSON.parse(localStorage.getItem('chat_history') || '[]');
+let busy = false;
+
+// ---- 渲染 ----
+function mdLite(t) {
+  t = t.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+  t = t.replace(/```(\w*)\n([\s\S]*?)```/g, (_,l,c) => `<pre><code>${c}</code></pre>`);
+  t = t.replace(/`([^`\n]+)`/g, '<code>$1</code>');
+  t = t.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
+  return t;
+}
+function addBubble(role, text) {
+  const d = document.createElement('div');
+  d.className = 'msg ' + role;
+  d.innerHTML = mdLite(text);
+  chat.appendChild(d);
+  chat.scrollTop = chat.scrollHeight;
+  return d;
+}
+function addError(text) {
+  const d = document.createElement('div');
+  d.className = 'err'; d.textContent = '⚠ ' + text;
+  chat.appendChild(d); chat.scrollTop = chat.scrollHeight;
+}
+function renderAll() {
+  chat.innerHTML = '';
+  for (const m of messages) addBubble(m.role, m.content);
+}
+function save() { localStorage.setItem('chat_history', JSON.stringify(messages)); }
+
+// ---- 发送 ----
+async function send() {
+  const text = input.value.trim();
+  if (!text || busy) return;
+  const key = localStorage.getItem('api_key');
+  if (!key) { $('dlg').showModal(); return; }
+
+  input.value = ''; input.style.height = 'auto';
+  messages.push({ role: 'user', content: text });
+  addBubble('user', text);
+  save();
+
+  busy = true; sendBtn.disabled = true;
+  const bubble = addBubble('assistant', '…');
+  let full = '';
+
+  try {
+    const body = {
+      model: $('model').value,
+      max_tokens: 4096,
+      stream: true,
+      messages: messages
+    };
+    const sys = localStorage.getItem('sys_prompt');
+    if (sys) body.system = sys;
+
+    const res = await fetch('https://api.anthropic.com/v1/messages', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-api-key': key,
+        'anthropic-version': '2023-06-01',
+        'anthropic-dangerous-direct-browser-access': 'true'
+      },
+      body: JSON.stringify(body)
+    });
+
+    if (!res.ok) {
+      const e = await res.json().catch(() => null);
+      throw new Error(e?.error?.message || `HTTP ${res.status}`);
+    }
+
+    const reader = res.body.getReader();
+    const dec = new TextDecoder();
+    let buf = '';
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      const lines = buf.split('\n');
+      buf = lines.pop();
+      for (const line of lines) {
+        if (!line.startsWith('data: ')) continue;
+        let ev; try { ev = JSON.parse(line.slice(6)); } catch { continue; }
+        if (ev.type === 'content_block_delta' && ev.delta?.text) {
+          full += ev.delta.text;
+          bubble.innerHTML = mdLite(full);
+          chat.scrollTop = chat.scrollHeight;
+        }
+        if (ev.type === 'error') throw new Error(ev.error?.message || '流式错误');
+      }
+    }
+    messages.push({ role: 'assistant', content: full });
+    save();
+  } catch (err) {
+    bubble.remove();
+    messages.pop(); // 回滚这条 user 消息，避免历史里出现没有回复的消息
+    input.value = text;
+    addError(err.message);
+  } finally {
+    busy = false; sendBtn.disabled = false;
+  }
+}
+
+// ---- 事件 ----
+sendBtn.onclick = send;
+input.addEventListener('keydown', e => {
+  if (e.key === 'Enter' && !e.shiftKey && !('ontouchstart' in window)) {
+    e.preventDefault(); send();
+  }
+});
+input.addEventListener('input', () => {
+  input.style.height = 'auto';
+  input.style.height = Math.min(input.scrollHeight, 140) + 'px';
+});
+$('newChat').onclick = () => {
+  if (messages.length && !confirm('清空当前对话？')) return;
+  messages = []; save(); renderAll();
+};
+$('settings').onclick = () => {
+  $('keyInput').value = localStorage.getItem('api_key') || '';
+  $('sysInput').value = localStorage.getItem('sys_prompt') || '';
+  $('dlg').showModal();
+};
+$('dlgCancel').onclick = () => $('dlg').close();
+$('dlgSave').onclick = () => {
+  localStorage.setItem('api_key', $('keyInput').value.trim());
+  localStorage.setItem('sys_prompt', $('sysInput').value.trim());
+  $('dlg').close();
+};
+
+// ---- 启动 ----
+renderAll();
+if (!localStorage.getItem('api_key')) $('dlg').showModal();
+</script>
+</body>
+</html>
